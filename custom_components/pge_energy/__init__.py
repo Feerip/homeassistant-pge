@@ -13,11 +13,13 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import aiohttp_client
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.service import async_register_admin_service
 
 from .api import PGEApiClient
 from .api_host import apply_configured_host, forget_resolver
 from .auth import PGEAuthManager
 from .backfill import async_backfill_range, async_fetch_hourly_day
+from .bill_pdf import BillPdfView, async_migrate_legacy_bill_pdfs
 from .billing_statistics import (
     async_cleanup_orphaned_billing_entity_mirrors,
     async_clear_bill_avg_temp_entity_statistics,
@@ -81,6 +83,8 @@ from .websocket import async_setup_websocket
 
 _LOGGER = logging.getLogger(__name__)
 
+BILL_PDF_VIEW_SETUP_KEY = f"{DOMAIN}_bill_pdf_view_setup"
+
 type PGEConfigEntry = ConfigEntry[PGECoordinator]
 
 BACKFILL_SCHEMA = vol.Schema(
@@ -90,6 +94,8 @@ BACKFILL_SCHEMA = vol.Schema(
         vol.Required("end_date"): str,
     }
 )
+
+REFRESH_SCHEMA = vol.Schema({vol.Optional("entry_id"): cv.string})
 
 ENTRY_SCHEMA = vol.Schema(
     {
@@ -209,6 +215,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: PGEConfigEntry) -> bool:
 
     async_setup_websocket(hass)
     await async_setup_panel(hass)
+
+    # Bill PDFs: authenticated admin-only view, and move any statements an older
+    # version left under www/ (served at /local/ without login) into private storage.
+    if not hass.data.get(BILL_PDF_VIEW_SETUP_KEY):
+        hass.http.register_view(BillPdfView())
+        hass.data[BILL_PDF_VIEW_SETUP_KEY] = True
+    try:
+        await async_migrate_legacy_bill_pdfs(hass, coordinator.account_key)
+    except (OSError, ValueError):
+        _LOGGER.warning("Could not migrate legacy bill PDFs out of www/; delete www/pge_energy manually")
 
     # Domain-global tariff updater (shared by all PGE entries).
     tariff_key = f"{DOMAIN}_tariff_updater"
@@ -429,8 +445,9 @@ def _async_setup_services(hass: HomeAssistant) -> None:
             elif err == "unknown_entry":
                 _LOGGER.error("Unknown entry_id for refresh: %s", entry_id)
             return
+        # hass.data[DOMAIN] also holds non-entry values (tariff updater, cooldown map).
         for eid, coordinator in list(hass.data.get(DOMAIN, {}).items()):
-            if coordinator.sync_job_in_progress:
+            if not isinstance(coordinator, PGECoordinator) or coordinator.sync_job_in_progress:
                 continue
             await async_start_manual_refresh(hass, eid)
 
@@ -589,15 +606,16 @@ def _async_setup_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError("Config entry not found")
         await coordinator.ptr.async_acknowledge_detection()
 
-    hass.services.async_register(DOMAIN, "refresh", async_refresh)
-    hass.services.async_register(DOMAIN, "backfill", async_backfill, BACKFILL_SCHEMA)
-    hass.services.async_register(DOMAIN, "retry_failed_ranges", async_retry_failed, ENTRY_SCHEMA)
-    hass.services.async_register(DOMAIN, "reset_import_checkpoint", async_reset_checkpoint, ENTRY_SCHEMA)
-    hass.services.async_register(DOMAIN, "download_bill_pdf", async_download_bill_pdf, DOWNLOAD_BILL_PDF_SCHEMA)
-    hass.services.async_register(DOMAIN, "reparse_bill_pdfs", async_reparse_bill_pdfs, REPARSE_BILL_PDFS_SCHEMA)
-    hass.services.async_register(DOMAIN, "set_ptr_event", async_set_ptr_event, SET_PTR_EVENT_SCHEMA)
-    hass.services.async_register(DOMAIN, "clear_ptr_event", async_clear_ptr_event, ENTRY_SCHEMA)
-    hass.services.async_register(DOMAIN, "acknowledge_ptr_event", async_acknowledge_ptr_event, ENTRY_SCHEMA)
+    # Admin-only: these services trigger portal logins, rewrite history, or fetch bills.
+    async_register_admin_service(hass, DOMAIN, "refresh", async_refresh, REFRESH_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, "backfill", async_backfill, BACKFILL_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, "retry_failed_ranges", async_retry_failed, ENTRY_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, "reset_import_checkpoint", async_reset_checkpoint, ENTRY_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, "download_bill_pdf", async_download_bill_pdf, DOWNLOAD_BILL_PDF_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, "reparse_bill_pdfs", async_reparse_bill_pdfs, REPARSE_BILL_PDFS_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, "set_ptr_event", async_set_ptr_event, SET_PTR_EVENT_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, "clear_ptr_event", async_clear_ptr_event, ENTRY_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, "acknowledge_ptr_event", async_acknowledge_ptr_event, ENTRY_SCHEMA)
 
 
 async def _async_resume_backfill(

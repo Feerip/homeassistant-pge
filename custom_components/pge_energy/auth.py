@@ -45,9 +45,11 @@ def generate_stable_account_key(account_id: str) -> str:
     """Opaque key stable for the same PGE account number across delete/re-add.
 
     Statistic ids are ``pge_energy:<account_key>_*``. Deriving the key from the
-    account number (not person id / tokens) keeps Energy dashboard sources and
-    recorder history attached when an entry is removed and set up again.
-    Credential renewal still leaves the persisted key untouched.
+    account number (not person id / tokens) keeps Energy dashboard source ids
+    the same when an entry is removed and set up again. Note that removing an
+    entry purges its external statistics (``async_remove_entry``); history is
+    re-imported from PGE by the backfill after re-adding, limited to what the
+    portal still serves. Credential renewal leaves the persisted key untouched.
     """
     normalized = str(account_id or "").strip()
     if not normalized:
@@ -64,6 +66,15 @@ def normalize_auth_email(email: str | None) -> str | None:
     if not email or not str(email).strip():
         return None
     return str(email).strip().lower()
+
+
+def mask_email(email: str | None) -> str:
+    """Log-safe email: first character and domain only (``j***@example.com``)."""
+    normalized = normalize_auth_email(email)
+    if not normalized or "@" not in normalized:
+        return "unknown"
+    local, _, domain = normalized.partition("@")
+    return f"{local[:1]}***@{domain}"
 
 
 def _cap_retry_after(seconds: float | None) -> float:
@@ -118,7 +129,7 @@ class PGEAuthManager:
     Design assumption: Apigee bearer tokens expire frequently — often within a
     single sync/backfill job. Credential mode therefore:
 
-    1. Prefers email/password login when a password is stored
+    1. Prefers the Cognito refresh token; password login only when it is rejected
     2. Proactively renews when expiry is unknown or near
     3. Supports forced renewal (401 mid-request) under a lock so concurrent
        day fetches share one login and continue the running sync
@@ -324,7 +335,7 @@ class PGEAuthManager:
             "PGE Cognito rate-limit cooldown until %s (%.0fs) for %s",
             until.isoformat(),
             delay,
-            normalize_auth_email(self._email) or "unknown",
+            mask_email(self._email),
         )
         return until
 
@@ -376,7 +387,7 @@ class PGEAuthManager:
             raise PGEAuthenticationError("Token expired - reauthentication required")
 
     async def _async_renew_credential(self) -> None:
-        """Renew access token using stored email/password (preferred) or refresh."""
+        """Renew access token using the refresh credential (preferred) or email/password."""
         from . import portal_auth
 
         self._raise_if_cognito_rate_limited()

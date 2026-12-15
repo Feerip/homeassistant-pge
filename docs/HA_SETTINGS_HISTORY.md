@@ -17,7 +17,7 @@ Settings → Devices & Services → **Portland General Electric Energy Usage** �
 | Include diagnostics | on | Expose diagnostic sensors (auth expiry, last API error, sync progress, etc.). |
 | Enable diagnostic capture (`capture_graphql_diagnostics`) | off | Bounded PGE GraphQL contract capture for issue #5 / program probes. Logs sanitized interval rows plus allowlisted schema discovery. Usage values remain private; enable only while testing and disable afterward. Does not alter imports or statistics. |
 | Import billing & programs (`include_billing`) | on | Soft-fail billing/programs sync after usage poll. |
-| Download bill PDFs (`download_bill_pdfs`) | off | Opt-in portal PDF fetch to `www/pge_energy/…` (`/local/…`). Requires `include_billing`. Parsing and 18 `_bill_pdf_*` statistics import run automatically when enabled. |
+| Download bill PDFs (`download_bill_pdfs`) | off | Opt-in portal PDF fetch to private storage (`<config>/pge_energy/…`). Requires `include_billing`. Parsing and 18 `_bill_pdf_*` statistics import run automatically when enabled. |
 | Bill PDF form (`bill_pdf_form`) | `detailed` | `detailed` or `simplified` (maps to portal REST flags). |
 | Bill PDF retention (`bill_pdf_retention`) | `latest` | Binary file retention: `latest`, `all_imported`, or `rolling_n`. Normalized Store records and recorder history are kept independently. |
 | Bill PDF rolling count (`bill_pdf_rolling_count`) | `12` | When retention is `rolling_n`, keep this many newest statement PDF files. |
@@ -75,6 +75,6 @@ Opt-in download + local parsing of portal statement PDFs. **Default off.**
 | Sensors                   | `bill_pdf_parse_status` (diagnostic); 14 disabled-by-default line-item sensors; current bill amount/kWh attributes include PDF link/status when available. |
 | Statistics                | 18 external sum series `pge_energy:<account_key>_bill_pdf_*` (statement-dated). GraphQL `_bill_amount` / `_bill_kwh` remain canonical.                     |
 | Panel `/pge`              | **View bill PDF** link, parse badge, **Statement details (PDF)** table when a safe normalized record exists.                                               |
-| Security                  | PDFs under `www/pge_energy/` are served at `/local/…` without HA login if the instance is exposed. See `SECURITY.md`.                                      |
+| Security                  | PDFs are stored under `<config>/pge_energy/` and served only to logged-in admins (`/api/pge_energy/bill_pdf/…`). See `SECURITY.md`. |
 
 Sync phases when enabled: `downloading_pdfs` → `parsing_pdfs` → `importing_pdf_statistics` (after structured billing). Failures are soft: retained PDFs, last-known normalized data, and GraphQL billing sensors stay available.

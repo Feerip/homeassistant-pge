@@ -31,9 +31,21 @@
 
 `diagnostics.py` redacts tokens, person IDs, account IDs, email, password, refresh credentials, encrypted billing identifiers, and full `encrypted_bill_id` values via `async_redact_data`. Bill PDF diagnostics expose only counts, parse status codes, and truncated hashes — never raw extracted text.
 
-## Bill PDF files (`www/` / `/local/`)
+## Bill PDF files
 
-When **Download bill PDFs** is enabled, statement PDFs are written under `www/pge_energy/<account_key>/bills/`. Home Assistant serves these at `/local/pge_energy/...` **without authentication** if the instance is reachable. Users who expose HA to the internet should keep the toggle off or protect the instance (reverse proxy auth, VPN, etc.). Removing the integration does **not** auto-delete retained PDFs or normalized Store/recorder history. Normalized parse data in Store contains no customer name, service address, meter numbers, or raw PDF text.
+When **Download bill PDFs** is enabled, statement PDFs are written under `<config>/pge_energy/<account_key>/bills/` (directory mode `0700`). This directory is **not** web-served. Statements are available only through `/api/pge_energy/bill_pdf/<account_key>/<file>`, which requires an authenticated **admin** Home Assistant user; the panel opens them with a 60-second signed URL.
+
+Earlier versions wrote PDFs to `www/pge_energy/…`, which Home Assistant serves at `/local/…` **without authentication**. On startup this version moves any such files into private storage and removes the empty `www/pge_energy` directories. Removing the integration does **not** auto-delete retained PDFs. Normalized parse data in Store contains no customer name, service address, meter numbers, or raw PDF text.
+
+## Hardening in this fork
+
+- **Bill PDFs** are no longer reachable without login (see above).
+- **Password use:** token renewal uses the Cognito refresh token first and sends the password only when that token is rejected. The saved password is never pre-filled into the "Update credentials" form; leave the field blank to keep it.
+- **Services** (`refresh`, `backfill`, `retry_failed_ranges`, `reset_import_checkpoint`, `download_bill_pdf`, `reparse_bill_pdfs`, PTR event services) are admin-only.
+- **API hosts:** credentials go only to the listed hosts (`api`, `apix`) or an operator-set API host. Guessed subdomains are tried only when `PGE_API_HOST_ALLOW_GUESSED=1` is set, and persisted host state is validated before use.
+- **Logs:** the login email is masked (`j***@example.com`).
+
+Still true: the PGE password is stored in the Home Assistant config entry (HA's storage trust boundary), and removing the integration purges its external statistics.
 
 ## Custom panel static paths and websocket
 

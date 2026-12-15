@@ -3,6 +3,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import voluptuous as vol
 
 from custom_components.pge_energy.config_flow import (
     STEP_USER_DATA_SCHEMA,
@@ -802,16 +803,18 @@ class TestPGEOptionsFlow:
         assert result["type"] == "form"
         assert result["step_id"] == "credentials"
         assert result["description_placeholders"]["account_id"] == "1071234567"
-        assert "saved and pre-filled" in result["description_placeholders"]["password_status"]
+        assert "Leave the field blank" in result["description_placeholders"]["password_status"]
         flat_keys = {getattr(field, "schema", field) for field in result["data_schema"].schema}
         assert CONF_ACCOUNT_ID in flat_keys
         assert CONF_EMAIL in flat_keys
         assert CONF_PASSWORD in flat_keys
-        # Stored password is the form default so the UI can mask/reveal it.
+        # The stored password must never be sent to the browser as a form default.
         password_marker = next(
             field for field in result["data_schema"].schema if getattr(field, "schema", field) == CONF_PASSWORD
         )
-        assert password_marker.default() == "saved-secret"
+        assert isinstance(password_marker, vol.Optional)
+        assert password_marker.default is vol.UNDEFINED
+        assert "saved-secret" not in repr(result)
 
     @pytest.mark.asyncio
     async def test_options_credentials_persists_password_with_refresh(self):

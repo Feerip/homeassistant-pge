@@ -117,7 +117,7 @@
           "include_diagnostics": "Expose auth expiration and last API error sensors.",
           "capture_graphql_diagnostics": "Logs bounded, sanitized PGE GraphQL usage rows and performs one schema discovery request per integration load. Off by default. Usage times and values remain privacy-sensitive; enable only while helping diagnose grid import/export support, then turn it off.",
           "include_billing": "Import account balance, bill/payment history, and program enrollment as sensors, binary sensors, and long-term statistics.",
-          "download_bill_pdfs": "After billing sync, download statement PDFs to www/pge_energy (reachable at /local/… without HA login). Parsing and normalized statistics import run automatically when enabled.",
+          "download_bill_pdfs": "After billing sync, download statement PDFs to private storage in the config folder (pge_energy/…). They are served only to logged-in admins. Parsing and normalized statistics import run automatically when enabled.",
           "bill_pdf_form": "Portal PDF layout: detailed (itemized) or simplified.",
           "bill_pdf_retention": "Which downloaded PDF files to keep on disk. Normalized records and recorder history are kept independently.",
           "bill_pdf_rolling_count": "When retention is Rolling count, keep this many newest statement PDF files.",
@@ -138,7 +138,7 @@
           "password": "Password"
         },
         "data_description": {
-          "password": "When a password is already saved, this field is pre-filled (masked). Use the eye icon to reveal it."
+          "password": "Leave blank to keep the saved password. The saved password is never displayed."
         }
       }
     },

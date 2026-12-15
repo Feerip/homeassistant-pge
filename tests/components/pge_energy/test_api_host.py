@@ -48,6 +48,14 @@ from custom_components.pge_energy.exceptions import (
 )
 from custom_components.pge_energy.models import UsageResolution
 from custom_components.pge_energy.portal_auth import _apigee_exchange_id_token
+
+
+@pytest.fixture(autouse=True)
+def _allow_guessed_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This module exercises the opt-in guessed-host sweep (off by default)."""
+    monkeypatch.setenv("PGE_API_HOST_ALLOW_GUESSED", "1")
+
+
 from custom_components.pge_energy.store import ImportStoreData
 
 _COMPONENT_ROOT = Path(__file__).resolve().parents[3] / "custom_components"

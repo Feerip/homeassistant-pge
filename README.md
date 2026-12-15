@@ -660,9 +660,9 @@ The estimate sensors are PGE's projection (`getEnergyTrackerData`) and will not 
 
 ### Bill PDFs (opt-in)
 
-Enable **Download bill PDFs** in Configure → Sync settings (requires billing import; default **off**). After each billing sync the integration downloads eligible statement PDFs to `www/pge_energy/<account>/bills/`, parses them locally with `pypdf`, reconciles amount/kWh/period against GraphQL (**fail-closed** on mismatch), and imports 18 statement-dated `_bill_pdf_*` statistics. GraphQL billing sensors remain canonical; the PDF line-item sensors are disabled by default to reduce clutter.
+Enable **Download bill PDFs** in Configure → Sync settings (requires billing import; default **off**). After each billing sync the integration downloads eligible statement PDFs to private storage at `<config>/pge_energy/<account_key>/bills/`, parses them locally with `pypdf`, reconciles amount/kWh/period against GraphQL (**fail-closed** on mismatch), and imports 18 statement-dated `_bill_pdf_*` statistics. GraphQL billing sensors remain canonical; the PDF line-item sensors are disabled by default to reduce clutter.
 
-> PDFs under `www/…` are reachable at `/local/…` **without** HA login if your instance is exposed — see [`SECURITY.md`](SECURITY.md).
+> PDFs are **not** stored under `www/` and are not reachable at `/local/…`. They are served only to logged-in admin users through `/api/pge_energy/bill_pdf/…`. Statements an older version left under `www/pge_energy/` are moved into private storage at startup — see [`SECURITY.md`](SECURITY.md).
 
 ### Services
 

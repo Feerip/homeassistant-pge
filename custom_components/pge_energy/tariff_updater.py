@@ -529,7 +529,8 @@ class TariffUpdaterCoordinator(DataUpdateCoordinator[TariffSourceUpdate]):
                     parse_errors.append(f"No effective date for {title}")
                     continue
 
-            result = parse_price_summary_pdf(pdf_bytes, url, title, eff_date)
+            # pypdf parsing is CPU-bound (up to 10 MB / 24 pages): keep it off the event loop.
+            result = await self.hass.async_add_executor_job(parse_price_summary_pdf, pdf_bytes, url, title, eff_date)
             if isinstance(result, TariffFetchError):
                 parse_errors.append(f"{result.url}: {result.reason}")
                 errors.append(result)

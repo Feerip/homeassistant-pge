@@ -1,4 +1,10 @@
-"""REST download and filesystem helpers for PGE bill PDFs."""
+"""REST download and filesystem helpers for PGE bill PDFs.
+
+Statements are stored under ``<config>/pge_energy/<account_key>/bills/`` and
+served only through :class:`BillPdfView`, which requires an authenticated
+admin user. They are never written under ``www/`` (``/local/``), which Home
+Assistant serves without authentication.
+"""
 
 from __future__ import annotations
 
@@ -7,11 +13,14 @@ import contextlib
 import logging
 import os
 import re
+import shutil
 import tempfile
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import aiohttp
+from aiohttp import web
+from homeassistant.components.http import KEY_HASS_USER, HomeAssistantView
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import aiohttp_client
 
@@ -30,7 +39,11 @@ DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=5, sock_connect=5)
 _ORIGIN = PGE_PORTAL_ORIGIN
 _REFERER = PGE_PORTAL_REFERER
 
-_BILL_PDF_WWW_ROOT = "pge_energy"
+_BILL_PDF_ROOT = "pge_energy"
+# Pre-fork location: ``www/pge_energy/...`` was reachable at ``/local/...`` without login.
+_LEGACY_WWW_DIR = "www"
+BILL_PDF_VIEW_URL = "/api/pge_energy/bill_pdf/{account_key}/{filename}"
+_ACCOUNT_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _BILLS_SUBDIR = "bills"
 _FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_(?:detailed|simplified)\.pdf$")
 
@@ -50,16 +63,22 @@ def bill_pdf_relpath(bill_date: str | date, form: BillPdfForm | str) -> str:
 
 
 def bill_pdf_full_relpath(account_key: str, bill_date: str | date, form: BillPdfForm | str) -> str:
-    """Return the ``www/``-relative path stored on ``BillPdfFileRecord.relpath``."""
+    """Return the config-dir-relative path stored on ``BillPdfFileRecord.relpath``."""
     _validate_account_key(account_key)
     filename = bill_pdf_relpath(bill_date, form)
-    return f"{_BILL_PDF_WWW_ROOT}/{account_key}/{_BILLS_SUBDIR}/{filename}"
+    return f"{_BILL_PDF_ROOT}/{account_key}/{_BILLS_SUBDIR}/{filename}"
 
 
-def bill_pdf_local_url(relpath: str) -> str:
-    """Map a ``www/``-relative path to a Home Assistant ``/local/...`` URL."""
-    normalized = relpath.lstrip("/")
-    return f"/local/{normalized}"
+def bill_pdf_view_url(relpath: str) -> str:
+    """Map a stored relpath to the authenticated ``/api/pge_energy/bill_pdf`` URL."""
+    parts = relpath.replace("\\", "/").strip("/").split("/")
+    if len(parts) != 4 or parts[0] != _BILL_PDF_ROOT or parts[2] != _BILLS_SUBDIR:
+        raise ValueError("invalid bill PDF relpath")
+    account_key, filename = parts[1], parts[3]
+    _validate_account_key(account_key)
+    if not _FILENAME_RE.fullmatch(filename):
+        raise ValueError("invalid bill PDF relpath")
+    return BILL_PDF_VIEW_URL.format(account_key=account_key, filename=filename)
 
 
 def validate_bill_pdf_response(data: bytes) -> None:
@@ -172,7 +191,7 @@ async def async_write_bill_pdf(
     form: BillPdfForm,
     data: bytes,
 ) -> BillPdfFileRecord:
-    """Atomically write validated PDF bytes under ``www/pge_energy/.../bills/``."""
+    """Atomically write validated PDF bytes under ``<config>/pge_energy/.../bills/``."""
     validate_bill_pdf_response(data)
     filename = bill_pdf_relpath(bill_date, form)
     bills_dir = _bills_dir(hass, account_key)
@@ -208,7 +227,7 @@ async def async_gc_bill_pdf_files(
 
 
 def _validate_account_key(account_key: str) -> None:
-    if not account_key or "/" in account_key or "\\" in account_key or ".." in account_key:
+    if not isinstance(account_key, str) or not _ACCOUNT_KEY_RE.fullmatch(account_key):
         raise ValueError("invalid account_key")
 
 
@@ -223,17 +242,63 @@ def _validate_form_value(form: str) -> None:
         raise ValueError("invalid bill_pdf form")
 
 
-def _www_root(hass: HomeAssistant) -> Path:
-    return Path(hass.config.path("www")).resolve()
+def _storage_root(hass: HomeAssistant) -> Path:
+    """Private (never web-served) root: ``<config>/pge_energy``."""
+    return Path(hass.config.path(_BILL_PDF_ROOT)).resolve()
+
+
+def _legacy_bills_dir(hass: HomeAssistant, account_key: str) -> Path:
+    _validate_account_key(account_key)
+    return Path(hass.config.path(_LEGACY_WWW_DIR)) / _BILL_PDF_ROOT / account_key / _BILLS_SUBDIR
 
 
 def _bills_dir(hass: HomeAssistant, account_key: str) -> Path:
     _validate_account_key(account_key)
-    www_root = _www_root(hass)
-    bills_dir = (www_root / _BILL_PDF_WWW_ROOT / account_key / _BILLS_SUBDIR).resolve()
-    if not str(bills_dir).startswith(str(www_root)):
-        raise ValueError("bill PDF path escapes www root")
+    root = _storage_root(hass)
+    bills_dir = (root / account_key / _BILLS_SUBDIR).resolve()
+    if not bills_dir.is_relative_to(root):
+        raise ValueError("bill PDF path escapes storage root")
     return bills_dir
+
+
+async def async_migrate_legacy_bill_pdfs(hass: HomeAssistant, account_key: str) -> int:
+    """Move PDFs out of the unauthenticated ``www/`` tree. Returns files moved."""
+    legacy_dir = _legacy_bills_dir(hass, account_key)
+    bills_dir = _bills_dir(hass, account_key)
+    return await hass.async_add_executor_job(_migrate_legacy_bill_pdfs_sync, legacy_dir, bills_dir)
+
+
+def _migrate_legacy_bill_pdfs_sync(legacy_dir: Path, bills_dir: Path) -> int:
+    if not legacy_dir.is_dir() or legacy_dir.is_symlink():
+        return 0
+    moved = 0
+    for entry in sorted(legacy_dir.iterdir()):
+        if entry.is_symlink() or not entry.is_file() or not _FILENAME_RE.fullmatch(entry.name):
+            continue
+        bills_dir.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            os.chmod(bills_dir, 0o700)
+        dest = bills_dir / entry.name
+        try:
+            if dest.exists():
+                entry.unlink()
+            else:
+                shutil.move(str(entry), str(dest))
+                with contextlib.suppress(OSError):
+                    os.chmod(dest, 0o600)
+            moved += 1
+        except OSError:
+            _LOGGER.warning("Could not move a legacy bill PDF out of www/; delete it manually")
+    # Drop now-empty legacy directories (bills/, <account_key>/, pge_energy/).
+    for directory in (legacy_dir, legacy_dir.parent, legacy_dir.parent.parent):
+        with contextlib.suppress(OSError):
+            directory.rmdir()
+    if moved:
+        _LOGGER.warning(
+            "Moved %s bill PDF(s) out of www/ (unauthenticated /local/) into private storage",
+            moved,
+        )
+    return moved
 
 
 def _resolve_bill_pdf_path(hass: HomeAssistant, account_key: str, relpath: str) -> Path:
@@ -250,9 +315,9 @@ def _resolve_bill_pdf_path(hass: HomeAssistant, account_key: str, relpath: str) 
         raise ValueError("relpath does not match account_key")
     bills_dir = _bills_dir(hass, account_key)
     target = (bills_dir / filename).resolve()
-    if not str(target).startswith(str(bills_dir)):
+    if not target.is_relative_to(bills_dir):
         raise ValueError("bill PDF path escapes bills directory")
-    if target.is_symlink():
+    if (bills_dir / filename).is_symlink():
         raise ValueError("bill PDF symlinks are not allowed")
     if not target.is_file():
         raise FileNotFoundError(filename)
@@ -272,6 +337,8 @@ def _write_bill_pdf_sync(bills_dir: Path, filename: str, data: bytes) -> None:
     if not _FILENAME_RE.fullmatch(filename):
         raise ValueError("invalid bill PDF filename")
     bills_dir.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(bills_dir, 0o700)
     dest = bills_dir / filename
     fd, tmp_name = tempfile.mkstemp(prefix=f".{filename}.", dir=str(bills_dir))
     try:
@@ -306,3 +373,35 @@ def _gc_bill_pdf_files_sync(
             continue
         with contextlib.suppress(OSError):
             entry.unlink()
+
+
+class BillPdfView(HomeAssistantView):
+    """Serve retained bill PDFs to authenticated admin users only."""
+
+    url = BILL_PDF_VIEW_URL
+    name = "api:pge_energy:bill_pdf"
+    requires_auth = True
+
+    async def get(self, request: web.Request, account_key: str, filename: str) -> web.Response:
+        user = request.get(KEY_HASS_USER)
+        if user is None or not user.is_admin:
+            raise web.HTTPUnauthorized
+        hass: HomeAssistant = request.app["hass"]
+        try:
+            relpath = bill_pdf_full_relpath(
+                account_key,
+                _bill_date_from_filename(filename),
+                _form_from_filename(filename),
+            )
+            data = await async_read_bill_pdf(hass, account_key, relpath)
+        except (ValueError, IndexError, FileNotFoundError, OSError) as exc:
+            raise web.HTTPNotFound from exc
+        return web.Response(
+            body=data,
+            content_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{filename}"',
+                "Cache-Control": "no-store, private",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )

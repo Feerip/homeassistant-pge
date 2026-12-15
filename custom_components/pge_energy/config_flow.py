@@ -897,6 +897,12 @@ class PGEOptionsFlow(config_entries.OptionsFlow):
         entry = self.config_entry
         account_id = str(entry.data.get(CONF_ACCOUNT_ID, ""))
         if user_input is not None:
+            # Blank password keeps the stored one; the saved value is never sent to the browser.
+            password = user_input.get(CONF_PASSWORD) or entry.data.get(CONF_PASSWORD)
+            user_input = {**user_input, CONF_PASSWORD: password}
+        if user_input is not None and not user_input[CONF_PASSWORD]:
+            errors["base"] = "invalid_auth"
+        elif user_input is not None:
             try:
                 result = await portal_auth.async_login_or_refresh(
                     email=user_input[CONF_EMAIL],
@@ -949,8 +955,7 @@ class PGEOptionsFlow(config_entries.OptionsFlow):
                 return self.async_abort(reason="credentials_updated")
 
         email_default = str(entry.data.get(CONF_EMAIL) or "")
-        password_default = str(entry.data.get(CONF_PASSWORD) or "")
-        password_stored = bool(password_default)
+        password_stored = bool(entry.data.get(CONF_PASSWORD))
         return self.async_show_form(
             step_id="credentials",
             data_schema=vol.Schema(
@@ -961,17 +966,18 @@ class PGEOptionsFlow(config_entries.OptionsFlow):
                     vol.Required(CONF_EMAIL, default=email_default): TextSelector(
                         TextSelectorConfig(type=TextSelectorType.EMAIL)
                     ),
-                    # Prefill stored password so the field shows dots and the
-                    # reveal control can show the saved value when toggled.
-                    vol.Required(CONF_PASSWORD, default=password_default): _PASSWORD_SELECTOR,
+                    # Never prefill: a form default is sent to the browser in clear text.
+                    (vol.Optional(CONF_PASSWORD) if password_stored else vol.Required(CONF_PASSWORD)): (
+                        _PASSWORD_SELECTOR
+                    ),
                 }
             ),
             description_placeholders={
                 "account_id": account_id,
                 "password_status": (
-                    "Password is saved and pre-filled below (masked). Use the eye icon to reveal or edit it."
+                    "A password is saved. Leave the field blank to keep it, or type a new one to replace it."
                     if password_stored
-                    else "Enter the PGE account password. After submit it stays saved and will be pre-filled next time."
+                    else "Enter the PGE account password. It is stored in Home Assistant and never shown again."
                 ),
             },
             errors=errors,

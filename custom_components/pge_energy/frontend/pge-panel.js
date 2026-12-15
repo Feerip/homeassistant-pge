@@ -2308,6 +2308,11 @@ class PgeEnergyPanel extends HTMLElement {
         this._selectChapterView(view.closest(".chapter"), view.dataset.view);
         return;
       }
+      const billPdf = ev.target.closest?.("[data-bill-pdf]");
+      if (billPdf) {
+        void this._openBillPdf(billPdf.dataset.billPdf);
+        return;
+      }
       const button = ev.target.closest?.("[data-expand], button.explore-card");
       if (!button || button.disabled) return;
       const id = button.dataset.expand || button.dataset.chart;
@@ -5494,6 +5499,25 @@ class PgeEnergyPanel extends HTMLElement {
     host.querySelector("[data-heat-more]")?.addEventListener("change", (ev) => choose(ev.target.value));
   }
 
+  /**
+   * Bill PDFs are served by an authenticated admin-only view. A new tab cannot
+   * send the bearer token, so ask HA for a short-lived signed path first.
+   */
+  async _openBillPdf(path) {
+    if (!path || !String(path).startsWith("/api/pge_energy/bill_pdf/")) return;
+    // Open synchronously so popup blockers treat it as user-initiated.
+    const tab = window.open("", "_blank");
+    if (tab) tab.opener = null;
+    try {
+      const signed = await this._hass.callWS({ type: "auth/sign_path", path, expires: 60 });
+      if (tab) tab.location.href = signed.path;
+      else window.location.assign(signed.path);
+    } catch (err) {
+      if (tab) tab.close();
+      console.error("PGE: could not open bill PDF", err);
+    }
+  }
+
   _renderBillPdfHeader() {
     const pdf = this._account?.bill_pdf;
     if (!pdf?.url) return "";
@@ -5503,7 +5527,7 @@ class PgeEnergyPanel extends HTMLElement {
     const warnings = (pdf.warnings || []).map((w) => this._escape(String(w))).join(", ");
     return `
       <div class="bill-pdf-header" style="margin:0 0 12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-        <a class="button" href="${this._escape(pdf.url)}" target="_blank" rel="noopener">View bill PDF</a>
+        <button type="button" class="button" data-bill-pdf="${this._escape(pdf.url)}">View bill PDF</button>
         <span class="badge">${this._escape(badge)}</span>
         ${advisories ? `<span class="muted stats-meta">Advisories: ${advisories}</span>` : ""}
         ${warnings ? `<span class="muted stats-meta">Warnings: ${warnings}</span>` : ""}

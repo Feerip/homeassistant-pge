@@ -23,6 +23,7 @@ from .const import (
     PGE_API_BILL_PDF_PATH,
     PGE_API_GRAPHQL_PATH,
     PGE_API_HOST_ALLOW_FOREIGN_ENV,
+    PGE_API_HOST_ALLOW_GUESSED_ENV,
     PGE_API_HOST_ENV,
     PGE_API_HOST_LABELS,
     PGE_API_HOST_SUFFIX,
@@ -47,6 +48,16 @@ FAILURES_BEFORE_OPEN = 2
 COOLDOWN_BASE_SECONDS = 30 * 60
 COOLDOWN_CAP_SECONDS = 4 * 60 * 60
 PREFERRED_RECHECK_SECONDS = 24 * 60 * 60
+
+
+def guessed_hosts_enabled() -> bool:
+    """Guessed subdomains are off unless the operator opts in via the environment.
+
+    A guessed host that answers like the API would receive the Cognito ID token
+    and bearer. Only the listed hosts and an explicit operator override are
+    trusted by default; if PGE moves its API, set the API host option instead.
+    """
+    return os.environ.get(PGE_API_HOST_ALLOW_GUESSED_ENV) == "1"
 
 
 def preferred_origin() -> str:
@@ -340,6 +351,17 @@ class ApiHostResolver:
         """Listed hosts and the operator pin may reject a real token as auth."""
         return origin in self.origins or origin == self._override
 
+    def _is_allowed_origin(self, origin: str | None) -> bool:
+        """Listed host, operator pin, or (only when opted in) a bounded guessed label."""
+        if not isinstance(origin, str) or not origin:
+            return False
+        if self.is_trusted_origin(origin):
+            return True
+        if not guessed_hosts_enabled():
+            return False
+        parts = urlsplit(origin)
+        return parts.scheme == "https" and accept_discovered_host(parts.hostname or "") == origin
+
     def endpoint_origin(self) -> str:
         """This resolver's sticky host, else its pin, else its preferred host."""
         if self._sticky:
@@ -381,9 +403,11 @@ class ApiHostResolver:
         add(self._sticky)
         for origin in self.origins:
             add(origin)
-        for origin in extra_candidate_origins(self.origins):
-            add(origin)
-        add(self._last_known_good)
+        if guessed_hosts_enabled():
+            for origin in extra_candidate_origins(self.origins):
+                add(origin)
+        if self._is_allowed_origin(self._last_known_good):
+            add(self._last_known_good)
         chosen = ordered[:MAX_PROBES_PER_CYCLE]
         chosen = self._keep_preferred_probe(chosen)
         _LOGGER.debug(
@@ -532,8 +556,10 @@ class ApiHostResolver:
             self._sticky = sticky
             self._verified.add(sticky)
             self._announced = sticky
+        # Persisted state is not trusted blindly: never restore an arbitrary host
+        # as a credential candidate.
         last_good = raw.get("last_known_good")
-        if isinstance(last_good, str):
+        if self._is_allowed_origin(last_good):
             self._last_known_good = last_good
         switched = raw.get("last_switch_at")
         if isinstance(switched, (int, float)):

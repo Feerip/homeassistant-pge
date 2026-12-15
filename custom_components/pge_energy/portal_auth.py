@@ -593,36 +593,38 @@ async def async_login_or_refresh(
 ) -> PortalAuthResult:
     """Obtain a fresh Apigee bearer token.
 
-    PGE bearer tokens are short-lived. Prefer email/password login whenever a
-    password is available (typical path for each sync). Fall back to Cognito
-    refresh only when password is missing or password login fails with a
-    recoverable auth error. MFA/CAPTCHA fail closed.
+    PGE bearer tokens are short-lived, so this runs many times a day. Prefer the
+    Cognito refresh token when one is stored: the password is then sent only on
+    first login and when the refresh token has expired or been revoked. Fall
+    back to email/password only on a credential reject of the refresh token.
+    Throttle/lockout and connection errors never trigger the fallback (a second
+    InitiateAuth would amplify load). MFA/CAPTCHA fail closed.
     """
     if not email:
         raise PGEAuthenticationError("Email is required for PGE credential auth")
 
     timeout = aiohttp.ClientTimeout(total=45)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        if password:
+        if refresh_credential:
             try:
-                return await _login_with_password(
+                return await _refresh_with_cognito_token(
                     session,
-                    email=email,
-                    password=password,
+                    refresh_credential=refresh_credential,
                     host_resolver=host_resolver,
                 )
             except (PGEMfaUnsupportedError, PGECaptchaUnsupportedError, PGERateLimitError):
                 # Never amplify Cognito throttle/lockout with a second InitiateAuth.
                 raise
             except PGEAuthenticationError:
-                if not refresh_credential:
+                if not password:
                     raise
-                _LOGGER.info("PGE password login failed; falling back to refresh credential")
+                _LOGGER.info("PGE refresh credential rejected; falling back to password login")
 
-        if refresh_credential:
-            return await _refresh_with_cognito_token(
+        if password:
+            return await _login_with_password(
                 session,
-                refresh_credential=refresh_credential,
+                email=email,
+                password=password,
                 host_resolver=host_resolver,
             )
 
