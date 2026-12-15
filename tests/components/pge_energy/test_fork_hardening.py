@@ -23,7 +23,6 @@ from custom_components.pge_energy.const import (
     CONF_EMAIL,
     CONF_PASSWORD,
     DOMAIN,
-    PGE_API_HOSTS,
 )
 from custom_components.pge_energy.coordinator import PGECoordinator
 from custom_components.pge_energy.exceptions import (
@@ -263,31 +262,20 @@ async def test_password_required_when_none_is_stored() -> None:
 # ---------------------------------------------------------------- API hosts
 
 
-def test_guessed_hosts_are_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("PGE_API_HOST_ALLOW_GUESSED", raising=False)
+@pytest.mark.parametrize("stored", ["https://evil.example", "http://api.portlandgeneral.com", 7, None])
+def test_restore_never_adds_an_untrusted_host_as_candidate(stored: object) -> None:
     resolver = ApiHostResolver()
-    assert resolver.candidates() == list(PGE_API_HOSTS)
-    monkeypatch.setenv("PGE_API_HOST_ALLOW_GUESSED", "1")
-    assert "https://api-gw.portlandgeneral.com" in ApiHostResolver().candidates()
-
-
-@pytest.mark.parametrize(
-    "stored",
-    ["https://evil.example", "https://gw.portlandgeneral.com", "http://api.portlandgeneral.com", 7, None],
-)
-def test_restore_never_adds_an_untrusted_host_as_candidate(monkeypatch: pytest.MonkeyPatch, stored: object) -> None:
-    monkeypatch.delenv("PGE_API_HOST_ALLOW_GUESSED", raising=False)
-    resolver = ApiHostResolver()
+    baseline = ApiHostResolver().candidates()
     resolver.restore({"sticky": stored, "last_known_good": stored})
     assert resolver.sticky is None
-    assert resolver.candidates() == list(PGE_API_HOSTS)
-
-
-def test_restore_rejects_foreign_host_even_with_guessing_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PGE_API_HOST_ALLOW_GUESSED", "1")
-    resolver = ApiHostResolver()
-    resolver.restore({"last_known_good": "https://evil.example"})
+    assert resolver.candidates() == baseline
     assert all(origin.endswith(".portlandgeneral.com") for origin in resolver.candidates())
+
+
+def test_restore_keeps_a_bounded_guessed_label_as_last_known_good() -> None:
+    resolver = ApiHostResolver()
+    resolver.restore({"last_known_good": "https://edge.portlandgeneral.com"})
+    assert resolver._last_known_good == "https://edge.portlandgeneral.com"
 
 
 # ---------------------------------------------------------------- services

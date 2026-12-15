@@ -2,7 +2,7 @@ from datetime import date, timedelta
 from enum import StrEnum
 
 DOMAIN = "pge_energy"
-VERSION = "0.12.19"
+VERSION = "0.12.20"
 PLATFORMS = ["sensor", "binary_sensor"]
 
 # Custom panel (registered once per HA instance, not per entry).
@@ -51,8 +51,6 @@ CONF_HISTORY_START_DATE = "history_start_date"
 CONF_API_HOST = "api_host"
 PGE_API_HOST_ENV = "PGE_API_HOST"
 PGE_API_HOST_ALLOW_FOREIGN_ENV = "PGE_API_HOST_ALLOW_FOREIGN"
-# Opt-in: also try guessed subdomains (api-gw, gw, portal, ...) when listed hosts are down.
-PGE_API_HOST_ALLOW_GUESSED_ENV = "PGE_API_HOST_ALLOW_GUESSED"
 
 
 class HistoryMode(StrEnum):

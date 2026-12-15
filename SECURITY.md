@@ -42,7 +42,7 @@ Earlier versions wrote PDFs to `www/pge_energy/…`, which Home Assistant serves
 - **Bill PDFs** are no longer reachable without login (see above).
 - **Password use:** token renewal uses the Cognito refresh token first and sends the password only when that token is rejected. The saved password is never pre-filled into the "Update credentials" form; leave the field blank to keep it.
 - **Services** (`refresh`, `backfill`, `retry_failed_ranges`, `reset_import_checkpoint`, `download_bill_pdf`, `reparse_bill_pdfs`, PTR event services) are admin-only.
-- **API hosts:** credentials go only to the listed hosts (`api`, `apix`) or an operator-set API host. Guessed subdomains are tried only when `PGE_API_HOST_ALLOW_GUESSED=1` is set, and persisted host state is validated before use.
+- **API hosts:** persisted host state is validated before use, so only a listed host, the operator-set API host, or one of the bounded `portlandgeneral.com` labels can be restored as a credential candidate.
 - **Logs:** the login email is masked (`j***@example.com`).
 
 Still true: the PGE password is stored in the Home Assistant config entry (HA's storage trust boundary), and removing the integration purges its external statistics.
